@@ -71,8 +71,15 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [hasSwiped, setHasSwiped] = useState(false);
-  const { getReaction, toggleReaction, getComments, addComment, reportPost } =
-    useConfessions();
+  const {
+    getReaction,
+    toggleReaction,
+    getComments,
+    getCommentCount,
+    loadComments,
+    addComment,
+    reportPost,
+  } = useConfessions();
   const { current, index, total, direction, next, prev } = useConfessionDeck(
     !commentsOpen && !reportOpen,
   );
@@ -242,9 +249,12 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
         <ReactionBar
           confession={current}
           reaction={getReaction(current.id)}
-          commentCount={comments.length}
+          commentCount={getCommentCount(current)}
           onToggle={(key) => toggleReaction(current.id, key)}
-          onOpenComments={() => setCommentsOpen(true)}
+          onOpenComments={() => {
+            loadComments(current.id);
+            setCommentsOpen(true);
+          }}
         />
       </View>
 

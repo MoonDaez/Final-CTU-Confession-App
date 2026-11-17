@@ -3,10 +3,19 @@ import express from "express";
 import cors from "cors";
 import { pool } from "./db.js";
 import authRoutes from "./routes/auth.js";
+import confessionRoutes from "./routes/confessions.js";
+import adminRoutes from "./routes/admin.js";
+import { requireAuth } from "./middleware/requireAuth.js";
+import { requireAdmin } from "./middleware/requireAdmin.js";
 
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+app.use((req, _res, next) => {
+  req.url = req.url.replace(/\/{2,}/g, "/");
+  next();
+});
 
 app.get("/health", async (req, res) => {
   try {
@@ -19,6 +28,8 @@ app.get("/health", async (req, res) => {
 });
 
 app.use("/auth", authRoutes);
+app.use("/confessions", requireAuth, confessionRoutes);
+app.use("/admin", requireAuth, requireAdmin, adminRoutes);
 
 const port = process.env.PORT || 3000;
 app.listen(port, "0.0.0.0", () => console.log(`API running on port ${port}`));

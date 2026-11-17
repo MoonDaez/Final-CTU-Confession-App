@@ -17,7 +17,7 @@ import { categoryStyles } from "../../data/categoryStyles";
 const MUTED = "#7A5650";
 
 export default function Profile() {
-  const { posts, getComments, getReaction, setCurrentId, deletePost } =
+  const { posts, getCommentCount, getReaction, setCurrentId, deletePost } =
     useConfessions();
   const router = useRouter();
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -28,7 +28,7 @@ export default function Profile() {
     (sum, p) => sum + p.hearts + (getReaction(p.id).heart ? 1 : 0),
     0,
   );
-  const totalComments = mine.reduce((sum, p) => sum + getComments(p).length, 0);
+  const totalComments = mine.reduce((sum, p) => sum + getCommentCount(p), 0);
 
   const view = (id: string) => {
     setCurrentId(id);
@@ -175,7 +175,7 @@ export default function Profile() {
                     <View className="flex-row items-center gap-1.5">
                       <MessageCircle color={MUTED} size={14} />
                       <Text className="font-display text-xs text-muted">
-                        {getComments(p).length}
+                        {getCommentCount(p)}
                       </Text>
                     </View>
                   </View>

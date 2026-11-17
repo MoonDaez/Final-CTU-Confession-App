@@ -25,7 +25,8 @@ interface AuthContextValue {
   register: (input: RegisterInput) => Promise<void>;
   logout: () => Promise<void>;
   updateProfile: (update: ProfileUpdate) => Promise<PrivateProfile>;
-  requestPasswordReset: (email: string, fullName: string) => Promise<void>;
+  requestPasswordReset: (email: string, gmailEmail: string) => Promise<void>;
+  resetPassword: (email: string, otp: string, newPassword: string) => Promise<void>;
 }
 
 const TOKEN_KEY = "ctu-confession:session";
@@ -111,8 +112,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const requestPasswordReset = useCallback(
-    (email: string, fullName: string) =>
-      authService.requestPasswordReset(email, fullName),
+    (email: string, gmailEmail: string) =>
+      authService.requestPasswordReset(email, gmailEmail),
+    [],
+  );
+
+  const resetPassword = useCallback(
+    (email: string, otp: string, newPassword: string) =>
+      authService.resetPassword(email, otp, newPassword),
     [],
   );
 
@@ -126,6 +133,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       updateProfile,
       requestPasswordReset,
+      resetPassword,
     }),
     [
       status,
@@ -136,6 +144,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       logout,
       updateProfile,
       requestPasswordReset,
+      resetPassword,
     ],
   );
 

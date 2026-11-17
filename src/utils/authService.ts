@@ -22,6 +22,7 @@ interface ServerUser {
   id: string;
   full_name: string;
   email: string;
+  username?: string;
   role: string;
   created_at?: string;
 }
@@ -32,7 +33,7 @@ const toProfile = (u: ServerUser): PrivateProfile => ({
   id: u.id,
   fullName: u.full_name,
   email: u.email,
-  username: u.email.split("@")[0],
+  username: u.username ?? u.email.split("@")[0],
   role: u.role === "admin" ? "admin" : "student",
   createdAt: u.created_at ?? new Date().toISOString(),
 });
@@ -106,13 +107,26 @@ export const authService = {
     const { user } = await call<{ user: ServerUser }>("/auth/me", {
       method: "PATCH",
       token,
-      body: { full_name: update.fullName, email: update.email },
+      body: { full_name: update.fullName, email: update.email, username: update.username },
     });
     return toProfile(user);
   },
 
-  // Password reset needs the OTP endpoints. The old fake behavior is kept for now.
-  async requestPasswordReset(_email: string): Promise<void> {},
+  // Sends a 6-digit code to the recovery Gmail.
+  async requestPasswordReset(email: string, recovery_email: string): Promise<void> {
+    await call("/auth/forgot-password", {
+      method: "POST",
+      body: { email, recovery_email },
+    });
+  },
+
+  // Checks the code and sets the new password.
+  async resetPassword(email: string, otp: string, newPassword: string): Promise<void> {
+    await call("/auth/reset-password", {
+      method: "POST",
+      body: { email, otp, newPassword },
+    });
+  },
 
   async listMyPostIds(token: string): Promise<string[]> {
     const userId = await currentUserId(token);

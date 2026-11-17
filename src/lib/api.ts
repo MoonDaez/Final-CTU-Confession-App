@@ -26,7 +26,7 @@ export async function api<T>(path: string, options: ApiOptions = {}): Promise<T>
       : await AsyncStorage.getItem(TOKEN_KEY).catch(() => null);
   let res: Response;
   try {
-    res = await fetch(`${BASE_URL}${path}`, {
+    res = await fetch(`${(BASE_URL ?? "").replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`, {
       method: options.method ?? "GET",
       headers: {
         "Content-Type": "application/json",

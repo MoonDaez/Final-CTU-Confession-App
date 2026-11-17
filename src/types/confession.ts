@@ -23,6 +23,8 @@ export interface Confession {
   laughs: number;
   sads: number;
   comments: ConfessionComment[];
+  /** Comment total from the server (comments load when the sheet opens). */
+  commentCount?: number;
   /**
    * Viewer-only flag: true when the signed-in user owns this post.
    * Derived client-side from the user's own authorized ownership list —

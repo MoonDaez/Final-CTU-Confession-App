@@ -2,6 +2,7 @@ import { usePathname, useRouter } from "expo-router";
 import {
   Compass,
   House,
+  Shield,
   SquarePen,
   UserRound,
   type LucideIcon,
@@ -13,6 +14,8 @@ import {
   View,
   type LayoutChangeEvent,
 } from "react-native";
+import { useAuth } from "../contexts/AuthContexts";
+import { api } from "../lib/api";
 import Animated, {
   Easing,
   useAnimatedStyle,
@@ -24,7 +27,7 @@ import Animated, {
 const INK = "#700D0A"; // text-ink
 const CARD = "#FFFAF1"; // text-card (icon color on the active pill)
 
-type Path = "/" | "/explore" | "/post" | "/profile";
+type Path = "/" | "/explore" | "/post" | "/profile" | "/admin";
 
 interface NavItem {
   to: Path;
@@ -33,12 +36,14 @@ interface NavItem {
   end?: boolean;
 }
 
-const navItems: NavItem[] = [
+const baseNavItems: NavItem[] = [
   { to: "/", label: "Home", icon: House, end: true },
   { to: "/explore", label: "Explore", icon: Compass },
   { to: "/post", label: "Create", icon: SquarePen },
   { to: "/profile", label: "Profile", icon: UserRound },
 ];
+
+const adminItem: NavItem = { to: "/admin", label: "Admin", icon: Shield };
 
 // Same rule as react-router's NavLink: `end` means exact match, otherwise prefix match.
 function isPathActive(pathname: string, to: string, end?: boolean) {
@@ -53,6 +58,29 @@ export function BottomNav() {
   const router = useRouter();
   // All four destinations remain labeled on both phone and desktop layouts.
   const showAllLabels = true;
+
+  // Admins get a fifth tab with a badge for pending reports.
+  const { user, token } = useAuth();
+  const isAdmin = user?.role === "admin";
+  const navItems = isAdmin ? [...baseNavItems, adminItem] : baseNavItems;
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    if (!isAdmin || !token) {
+      setPending(0);
+      return;
+    }
+    let alive = true;
+    const load = () =>
+      api<{ pending: number }>("/admin/summary", { token })
+        .then((r) => alive && setPending(r.pending))
+        .catch(() => undefined);
+    load();
+    const timer = setInterval(load, 30000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [isAdmin, token, pathname]);
 
   const [layouts, setLayouts] = useState<Partial<Record<Path, ItemLayout>>>({});
   const pillX = useSharedValue(0);
@@ -121,15 +149,24 @@ export function BottomNav() {
                 accessibilityState={{ selected: active }}
                 onPress={() => router.navigate(to)}
                 onLayout={onItemLayout(to)}
-                className={`h-12 min-w-[44px] flex-1 flex-row items-center justify-center gap-2 rounded-[4px] px-2.5 ${
-                  active ? "" : "active:bg-ink/5"
-                }`}
+                className={`h-12 min-w-[44px] flex-1 items-center justify-center rounded-[4px] ${
+                  isAdmin ? "flex-col gap-0.5 px-1" : "flex-row gap-2 px-2.5"
+                } ${active ? "" : "active:bg-ink/5"}`}
               >
-                <Icon color={active ? CARD : INK} size={18} />
+                <View>
+                  <Icon color={active ? CARD : INK} size={18} />
+                  {to === "/admin" && pending > 0 && (
+                    <View className="absolute -right-3 -top-2 min-w-[16px] items-center rounded-full bg-mahogany px-1">
+                      <Text className="font-display text-[10px] font-extrabold text-card">
+                        {pending}
+                      </Text>
+                    </View>
+                  )}
+                </View>
                 {(active || showAllLabels) && (
                   <Text
                     numberOfLines={1}
-                    className={`font-display text-xs font-bold uppercase ${active ? "text-card" : "text-ink"}`}
+                    className={`font-display font-bold uppercase ${isAdmin ? "text-[10px]" : "text-xs"} ${active ? "text-card" : "text-ink"}`}
                   >
                     {label}
                   </Text>

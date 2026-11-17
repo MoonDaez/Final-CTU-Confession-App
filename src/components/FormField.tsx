@@ -1,5 +1,5 @@
 import { Eye, EyeOff } from "lucide-react-native";
-import { forwardRef, useState } from "react";
+import { forwardRef, useState, type ComponentRef } from "react";
 import {
     Pressable,
     Text,

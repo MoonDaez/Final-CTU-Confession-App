@@ -6,6 +6,7 @@ export interface PrivateProfile {
   username: string;
   createdAt: string;
   recoveryEmail?: string; // Add this (optional for profile display)
+  role?: "student" | "admin";
 }
 
 export interface RegisterInput {

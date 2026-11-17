@@ -1,35 +1,60 @@
 import { format } from "date-fns";
 import React, {
-    createContext,
-    useCallback,
-    useContext,
-    useEffect,
-    useMemo,
-    useState,
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
 } from "react";
-import { confessions as seedConfessions } from "../data/confessions";
+import { api } from "../lib/api";
 import type {
-    Confession,
-    ConfessionCategory,
-    ConfessionComment,
-    PostReport,
-    ReactionState,
-    ReportReason,
+  Confession,
+  ConfessionCategory,
+  ConfessionComment,
+  ReactionState,
+  ReportReason,
 } from "../types/confession";
-import { authService } from "../utils/authService";
 import { useAuth } from "./AuthContexts";
+
+// ---- what the server sends -------------------------------------------------
+interface ServerConfession {
+  id: string;
+  number: number;
+  createdAt: string;
+  category: string;
+  text: string;
+  hearts: number;
+  laughs: number;
+  sads: number;
+  commentCount: number;
+  mine: boolean;
+  myReactions: ReactionState;
+}
+
+interface ServerComment {
+  id: string;
+  author: string;
+  text: string;
+  createdAt: string;
+}
 
 interface ConfessionsContextValue {
   posts: Confession[];
   feed: Confession[];
+  loading: boolean;
   nextNumber: number;
   currentId: string | null;
   setCurrentId: (id: string) => void;
+  refresh: () => Promise<void>;
   getReaction: (id: string) => ReactionState;
   toggleReaction: (id: string, key: keyof ReactionState) => void;
   getComments: (post: Confession) => ConfessionComment[];
-  addComment: (id: string, text: string) => void;
-  addPost: (text: string, category: ConfessionCategory) => Confession;
+  getCommentCount: (post: Confession) => number;
+  loadComments: (id: string) => Promise<void>;
+  addComment: (id: string, text: string) => Promise<void>;
+  addPost: (text: string, category: ConfessionCategory) => Promise<Confession>;
   deletePost: (id: string) => Promise<void>;
   reportPost: (id: string, reason: ReportReason, details: string) => void;
 }
@@ -37,53 +62,98 @@ interface ConfessionsContextValue {
 const ConfessionsContext = createContext<ConfessionsContextValue | null>(null);
 const emptyReaction: ReactionState = { heart: false, laugh: false, sad: false };
 
+function timeAgo(iso: string): string {
+  const secs = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
+  if (secs < 60) return "now";
+  const mins = Math.floor(secs / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+// The server counts INCLUDE the viewer's own reactions. The screens add +1 for
+// the viewer's reaction themselves, so we store the count WITHOUT it here.
+function toPost(c: ServerConfession): Confession {
+  return {
+    id: c.id,
+    number: c.number,
+    date: format(new Date(c.createdAt), "MMM d, yyyy"),
+    text: c.text,
+    category: c.category as ConfessionCategory,
+    hearts: c.hearts - (c.myReactions.heart ? 1 : 0),
+    laughs: c.laughs - (c.myReactions.laugh ? 1 : 0),
+    sads: c.sads - (c.myReactions.sad ? 1 : 0),
+    comments: [],
+    commentCount: c.commentCount,
+    mine: c.mine,
+  };
+}
+
+const toComment = (c: ServerComment): ConfessionComment => ({
+  id: c.id,
+  author: c.author,
+  text: c.text,
+  time: timeAgo(c.createdAt),
+});
+
 export function ConfessionsProvider({
   children,
 }: {
   children: React.ReactNode;
 }) {
   const { token } = useAuth();
-  const [rawPosts, setPosts] = useState<Confession[]>(seedConfessions);
-  const [myPostIds, setMyPostIds] = useState<Set<string>>(() => new Set());
+  const [posts, setPosts] = useState<Confession[]>([]);
   const [reactions, setReactions] = useState<Record<string, ReactionState>>({});
-  const [addedComments, setAddedComments] = useState<
+  const [commentCache, setCommentCache] = useState<
     Record<string, ConfessionComment[]>
   >({});
-  const [reports, setReports] = useState<PostReport[]>([]);
-  const [currentId, setCurrentId] = useState<string | null>(
-    seedConfessions[0]?.id ?? null,
-  );
+  const [hiddenIds, setHiddenIds] = useState<Set<string>>(() => new Set());
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const loadSeq = useRef(0); // ignores answers from an older request
 
-  // Ownership is fetched per session and only for the signed-in user's own posts.
-  // Switching or ending a session wipes everything tied to the previous viewer.
-  useEffect(() => {
-    setMyPostIds(new Set());
-    setReactions({});
-    setAddedComments({});
+  const refresh = useCallback(async () => {
     if (!token) return;
-    let cancelled = false;
-    authService
-      .listMyPostIds(token)
-      .then((ids) => {
-        if (!cancelled) setMyPostIds(new Set(ids));
-      })
-      .catch(() => {
-        if (!cancelled) setMyPostIds(new Set());
-      });
-    return () => {
-      cancelled = true;
-    };
+    const seq = ++loadSeq.current;
+    setLoading(true);
+    try {
+      const { confessions } = await api<{ confessions: ServerConfession[] }>(
+        "/confessions?sort=newest&limit=100",
+        { token },
+      );
+      if (seq !== loadSeq.current) return;
+      setPosts(confessions.map(toPost));
+      setReactions(
+        Object.fromEntries(confessions.map((c) => [c.id, c.myReactions])),
+      );
+      setCurrentId((prev) =>
+        prev && confessions.some((c) => c.id === prev)
+          ? prev
+          : (confessions[0]?.id ?? null),
+      );
+    } catch {
+      // keep what we have; the feed will retry next time the app opens
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
   }, [token]);
 
-  const posts = useMemo(
-    () => rawPosts.map((p) => (myPostIds.has(p.id) ? { ...p, mine: true } : p)),
-    [rawPosts, myPostIds],
-  );
+  // New login / logout wipes everything tied to the previous person.
+  useEffect(() => {
+    loadSeq.current++;
+    setPosts([]);
+    setReactions({});
+    setCommentCache({});
+    setHiddenIds(new Set());
+    setCurrentId(null);
+    if (token) refresh();
+  }, [token, refresh]);
 
-  const feed = useMemo(() => {
-    const reported = new Set(reports.map((r) => r.postId));
-    return posts.filter((p) => !reported.has(p.id));
-  }, [posts, reports]);
+  const feed = useMemo(
+    () => posts.filter((p) => !hiddenIds.has(p.id)),
+    [posts, hiddenIds],
+  );
 
   const nextNumber = useMemo(
     () => posts.reduce((max, p) => Math.max(max, p.number), 0) + 1,
@@ -95,49 +165,85 @@ export function ConfessionsProvider({
     [reactions],
   );
 
-  const toggleReaction = useCallback((id: string, key: keyof ReactionState) => {
+  const flip = (id: string, key: keyof ReactionState) =>
     setReactions((r) => {
       const current = r[id] ?? emptyReaction;
       return { ...r, [id]: { ...current, [key]: !current[key] } };
     });
-  }, []);
 
-  const getComments = useCallback(
-    (post: Confession) => [...post.comments, ...(addedComments[post.id] ?? [])],
-    [addedComments],
+  // Optimistic: flip right away, then let the server's answer win.
+  const toggleReaction = useCallback(
+    (id: string, key: keyof ReactionState) => {
+      if (!token) return;
+      flip(id, key);
+      api<{ confession: ServerConfession }>(`/confessions/${id}/reactions`, {
+        method: "POST",
+        body: { type: key },
+        token,
+      })
+        .then(({ confession }) => {
+          setPosts((p) => p.map((x) => (x.id === id ? toPost(confession) : x)));
+          setReactions((r) => ({ ...r, [id]: confession.myReactions }));
+        })
+        .catch(() => flip(id, key)); // couldn't save: undo
+    },
+    [token],
   );
 
-  const addComment = useCallback((id: string, text: string) => {
-    const comment: ConfessionComment = {
-      id: `${id}-${Date.now()}`,
-      author: "You · Anonymous",
-      text,
-      time: "now",
-    };
-    setAddedComments((c) => ({ ...c, [id]: [...(c[id] ?? []), comment] }));
-  }, []);
+  const getComments = useCallback(
+    (post: Confession) => commentCache[post.id] ?? [],
+    [commentCache],
+  );
+
+  const getCommentCount = useCallback(
+    (post: Confession) =>
+      commentCache[post.id]?.length ?? post.commentCount ?? post.comments.length,
+    [commentCache],
+  );
+
+  const loadComments = useCallback(
+    async (id: string) => {
+      if (!token) return;
+      try {
+        const { comments } = await api<{ comments: ServerComment[] }>(
+          `/confessions/${id}/comments`,
+          { token },
+        );
+        setCommentCache((c) => ({ ...c, [id]: comments.map(toComment) }));
+      } catch {
+        // leave the old list in place
+      }
+    },
+    [token],
+  );
+
+  const addComment = useCallback(
+    async (id: string, text: string) => {
+      if (!token) return;
+      await api(`/confessions/${id}/comments`, {
+        method: "POST",
+        body: { text },
+        token,
+      });
+      await loadComments(id);
+    },
+    [token, loadComments],
+  );
 
   const addPost = useCallback(
-    (text: string, category: ConfessionCategory) => {
-      const post: Confession = {
-        id: `mine-${Date.now()}`,
-        number: nextNumber,
-        date: format(new Date(), "MMM d, yyyy"),
-        text,
-        category,
-        hearts: 0,
-        laughs: 0,
-        sads: 0,
-        comments: [],
-      };
+    async (text: string, category: ConfessionCategory) => {
+      if (!token) throw new Error("Please log in to continue.");
+      const { confession } = await api<{ confession: ServerConfession }>(
+        "/confessions",
+        { method: "POST", body: { text, category }, token },
+      );
+      const post = toPost(confession);
       setPosts((p) => [post, ...p]);
-      setMyPostIds((ids) => new Set(ids).add(post.id));
-      // Ownership is recorded privately on the server, never on the public post.
-      if (token) authService.claimPost(token, post.id).catch(() => undefined);
+      setReactions((r) => ({ ...r, [post.id]: confession.myReactions }));
       setCurrentId(post.id);
-      return { ...post, mine: true };
+      return post;
     },
-    [nextNumber, token],
+    [token],
   );
 
   const moveOffIfCurrent = useCallback(
@@ -152,39 +258,42 @@ export function ConfessionsProvider({
   const deletePost = useCallback(
     async (id: string) => {
       if (!token) throw new Error("Please log in to continue.");
-      await authService.deletePost(token, id);
+      await api(`/confessions/${id}`, { method: "DELETE", token });
       moveOffIfCurrent(id);
       setPosts((p) => p.filter((x) => x.id !== id));
-      setMyPostIds((ids) => {
-        const next = new Set(ids);
-        next.delete(id);
-        return next;
-      });
     },
     [moveOffIfCurrent, token],
   );
 
+  // Hides the post for this person right away and tells the admins.
   const reportPost = useCallback(
     (id: string, reason: ReportReason, details: string) => {
       moveOffIfCurrent(id);
-      setReports((r) => [
-        ...r,
-        { postId: id, reason, details, createdAt: new Date().toISOString() },
-      ]);
+      setHiddenIds((s) => new Set(s).add(id));
+      if (token)
+        api(`/confessions/${id}/report`, {
+          method: "POST",
+          body: { reason, details },
+          token,
+        }).catch(() => undefined);
     },
-    [moveOffIfCurrent],
+    [moveOffIfCurrent, token],
   );
 
   const value = useMemo<ConfessionsContextValue>(
     () => ({
       posts,
       feed,
+      loading,
       nextNumber,
       currentId,
       setCurrentId,
+      refresh,
       getReaction,
       toggleReaction,
       getComments,
+      getCommentCount,
+      loadComments,
       addComment,
       addPost,
       deletePost,
@@ -193,11 +302,15 @@ export function ConfessionsProvider({
     [
       posts,
       feed,
+      loading,
       nextNumber,
       currentId,
+      refresh,
       getReaction,
       toggleReaction,
       getComments,
+      getCommentCount,
+      loadComments,
       addComment,
       addPost,
       deletePost,

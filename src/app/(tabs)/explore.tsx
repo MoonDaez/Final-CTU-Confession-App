@@ -13,7 +13,7 @@ const MUTED = "#7A5650";
 type SortMode = "trending" | "newest";
 
 export default function Explore() {
-  const { feed, getComments, getReaction, setCurrentId } = useConfessions();
+  const { feed, getCommentCount, getReaction, setCurrentId } = useConfessions();
   const router = useRouter();
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
@@ -34,10 +34,10 @@ export default function Explore() {
         ? b.number - a.number
         : b.hearts +
           b.laughs +
-          getComments(b).length * 3 -
-          (a.hearts + a.laughs + getComments(a).length * 3),
+          getCommentCount(b) * 3 -
+          (a.hearts + a.laughs + getCommentCount(a) * 3),
     );
-  }, [feed, query, category, sort, getComments]);
+  }, [feed, query, category, sort, getCommentCount]);
 
   const open = (id: string) => {
     setCurrentId(id);
@@ -184,7 +184,7 @@ export default function Explore() {
           <View className="flex-row items-center gap-1.5">
             <MessageCircle color={MUTED} size={14} />
             <Text className="font-display text-xs text-muted">
-              {getComments(p).length}
+              {getCommentCount(p)}
             </Text>
           </View>
         </View>

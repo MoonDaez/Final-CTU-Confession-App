@@ -31,6 +31,7 @@ export default function Post() {
   const [text, setText] = useState("");
   const [category, setCategory] = useState<ConfessionCategory | null>(null);
   const [touched, setTouched] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   // Replaces `whileTap={canPost ? { scale: 0.97 } : undefined}`
   const scale = useSharedValue(1);
@@ -42,14 +43,21 @@ export default function Post() {
   const canPost = trimmed.length >= 5 && category !== null;
   const remaining = MAX_LENGTH - text.length;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     setTouched(true);
-    if (!canPost || !category) return;
-    const post = addPost(trimmed, category);
-    toast.success(`Posted as Anonymous #${post.number}`, {
-      description: "Your confession is now live.",
-    });
-    router.navigate("/profile");
+    if (!canPost || !category || submitting) return;
+    setSubmitting(true);
+    try {
+      const post = await addPost(trimmed, category);
+      toast.success(`Posted as Anonymous #${post.number}`, {
+        description: "Your confession is now live.",
+      });
+      router.navigate("/profile");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn’t post. Try again.");
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
