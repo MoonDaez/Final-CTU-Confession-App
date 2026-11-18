@@ -2,7 +2,7 @@ import { format } from "date-fns";
 import { useRouter } from "expo-router";
 import { CalendarDays, ShieldCheck, Tag } from "lucide-react-native";
 import { useState } from "react";
-import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import Animated, {
     Easing,
     useAnimatedStyle,
@@ -20,6 +20,14 @@ const MUTED = "#7A5650"; // text-muted
 const PLACEHOLDER = "#7A565099"; // text-muted/60 (99 = 60% opacity)
 
 const MAX_LENGTH = 400;
+
+// Android text boxes can't take the list of fonts that `font-serif` expands to
+// (it crashes with "ReadableNativeArray cannot be cast to String"). So on
+// Android we skip that class and pass one plain serif font name instead.
+// iOS and web keep using `font-serif`, exactly as before.
+const isAndroid = Platform.OS === "android";
+const serifClass = isAndroid ? "" : "font-serif";
+const androidSerif = isAndroid ? { fontFamily: "serif" } : undefined;
 const pressTransition = {
   duration: 120,
   easing: Easing.bezier(0.23, 1, 0.32, 1),
@@ -110,7 +118,8 @@ export default function Post() {
           textAlignVertical="top"
           placeholder="Unsa imong gusto i-confess?"
           placeholderTextColor={PLACEHOLDER}
-          className="mt-6 min-h-[168px] w-full border-l-2 border-mahogany bg-transparent pl-3 font-serif text-xl font-medium leading-[28px] tracking-tight text-ink sm:min-h-[198px] sm:text-2xl"
+          style={androidSerif}
+          className={`mt-6 min-h-[168px] w-full border-l-2 border-mahogany bg-transparent pl-3 ${serifClass} text-xl font-medium leading-[28px] tracking-tight text-ink sm:min-h-[198px] sm:text-2xl`}
         />
         <Text
           accessibilityLiveRegion="polite"
