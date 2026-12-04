@@ -18,7 +18,7 @@ export async function requireAuth(req, res, next) {
   try {
     const { rows } = await pool.query(
       `SELECT id, role FROM users
-       WHERE id = $1 AND is_active AND disabled_at IS NULL`,
+       WHERE id = $1 AND is_active AND disabled_at IS NULL AND deleted_at IS NULL`,
       [payload.sub],
     );
     if (!rows[0]) return res.status(401).json({ error: "Account not available." });

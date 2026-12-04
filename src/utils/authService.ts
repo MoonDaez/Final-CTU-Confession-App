@@ -112,6 +112,16 @@ export const authService = {
     return toProfile(user);
   },
 
+  // Permanently deletes the signed-in account. The server identifies the
+  // account from the token, so there is no user id to pass (or tamper with).
+  async deleteAccount(token: string, password: string): Promise<void> {
+    await call("/auth/me", {
+      method: "DELETE",
+      token,
+      body: { password },
+    });
+  },
+
   // Sends a 6-digit code to the recovery Gmail.
   async requestPasswordReset(email: string, recovery_email: string): Promise<void> {
     await call("/auth/forgot-password", {

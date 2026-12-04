@@ -14,6 +14,7 @@ import React, {
 } from "react";
 import {
   AccessibilityInfo,
+  Alert,
   Pressable,
   Text,
   View,
@@ -32,7 +33,7 @@ import Animated, {
 import { toast } from "sonner-native";
 import { useConfessions } from "../contexts/ConfessionContext";
 import { useConfessionDeck } from "../hooks/useConfessionDeck";
-import type { Confession } from "../types/confession";
+import type { Confession, ConfessionComment } from "../types/confession";
 import { CommentsSheet } from "./CommentsSheet";
 import { ConfessionCard } from "./ConfessionCard";
 import { ReactionBar } from "./ReactionBar";
@@ -69,7 +70,11 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const [commentsOpen, setCommentsOpen] = useState(false);
-  const [reportOpen, setReportOpen] = useState(false);
+  // Which thing the report sheet is about: the post itself, or one comment.
+  const [reportTarget, setReportTarget] = useState<{
+    commentId: string | null;
+    label: string;
+  } | null>(null);
   const [hasSwiped, setHasSwiped] = useState(false);
   const {
     getReaction,
@@ -79,9 +84,11 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
     loadComments,
     addComment,
     reportPost,
+    reportComment,
+    blockCommenter,
   } = useConfessions();
   const { current, index, total, direction, next, prev } = useConfessionDeck(
-    !commentsOpen && !reportOpen,
+    !commentsOpen && reportTarget === null,
   );
   const reduceMotion = useReducedMotion();
   const vertical = swipeAxis === "vertical";
@@ -177,16 +184,49 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
     prev();
   };
 
-  const handleReport = (
+  const handleReport = async (
     reason: Parameters<typeof reportPost>[1],
     details: string,
   ) => {
-    reportPost(current.id, reason, details);
-    setReportOpen(false);
-    toast.success("Report sent to admins", {
-      description:
-        "We’ve hidden this confession from your feed while it’s reviewed.",
-    });
+    if (!reportTarget) return;
+    if (reportTarget.commentId) {
+      await reportComment(current.id, reportTarget.commentId, reason, details);
+      setReportTarget(null);
+      toast.success("Comment reported", {
+        description:
+          "It’s hidden from your view while the admins review it.",
+      });
+    } else {
+      await reportPost(current.id, reason, details);
+      setReportTarget(null);
+      toast.success("Report sent to admins", {
+        description:
+          "We’ve hidden this confession from your feed while it’s reviewed.",
+      });
+    }
+  };
+
+  const handleBlock = (comment: ConfessionComment) => {
+    Alert.alert(
+      `Block ${comment.author}?`,
+      "You won’t see their comments or confessions anymore. They won’t be told.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Block",
+          style: "destructive",
+          onPress: () => {
+            blockCommenter(current.id, comment.id)
+              .then(() => toast.success(`${comment.author} blocked`))
+              .catch((e: unknown) =>
+                toast.error(
+                  e instanceof Error ? e.message : "Couldn’t block them. Try again.",
+                ),
+              );
+          },
+        },
+      ],
+    );
   };
 
   const PrevIcon = vertical ? ChevronUp : ChevronLeft;
@@ -232,7 +272,12 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
                 canSwipe={total > 1}
                 onSwipe={(dir) => (dir === "next" ? goNext() : goPrev())}
                 onExited={() => removeCard(c.key)}
-                onReport={() => setReportOpen(true)}
+                onReport={() =>
+                  setReportTarget({
+                    commentId: null,
+                    label: `Anonymous #${current.number}`,
+                  })
+                }
               />
             );
           })}
@@ -272,11 +317,15 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
         open={commentsOpen}
         onClose={() => setCommentsOpen(false)}
         onAdd={(text) => addComment(current.id, text)}
+        onReport={(comment) =>
+          setReportTarget({ commentId: comment.id, label: comment.author })
+        }
+        onBlock={handleBlock}
       />
       <ReportSheet
-        open={reportOpen}
-        postNumber={current.number}
-        onClose={() => setReportOpen(false)}
+        open={reportTarget !== null}
+        title={`Report ${reportTarget?.label ?? "content"}`}
+        onClose={() => setReportTarget(null)}
         onSubmit={handleReport}
       />
     </View>

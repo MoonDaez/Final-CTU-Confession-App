@@ -2,7 +2,7 @@ import {
     BottomSheetTextInput,
     type BottomSheetScrollViewMethods,
 } from "@gorhom/bottom-sheet";
-import { SendHorizontal } from "lucide-react-native";
+import { MoreHorizontal, SendHorizontal } from "lucide-react-native";
 import { cssInterop } from "nativewind";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -28,6 +28,8 @@ interface CommentsSheetProps {
   open: boolean;
   onClose: () => void;
   onAdd: (text: string) => void;
+  onReport: (comment: ConfessionComment) => void;
+  onBlock: (comment: ConfessionComment) => void;
 }
 
 const ease = Easing.bezier(0.23, 1, 0.32, 1);
@@ -38,10 +40,13 @@ export function CommentsSheet({
   open,
   onClose,
   onAdd,
+  onReport,
+  onBlock,
 }: CommentsSheetProps) {
   const scrollRef = useRef<BottomSheetScrollViewMethods>(null);
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
+  const [actionsFor, setActionsFor] = useState<string | null>(null);
   const prevCount = useRef(comments.length);
 
   // Send button press scale (replaces whileTap).
@@ -58,9 +63,12 @@ export function CommentsSheet({
     prevCount.current = comments.length;
   }, [comments.length]);
 
-  useEffect(() => {
-    if (!open) setDraft("");
-  }, [open]);
+  // Every dismissal path goes through Sheet's onDismiss, so resetting here is enough.
+  const close = () => {
+    setDraft("");
+    setActionsFor(null);
+    onClose();
+  };
 
   const trimmed = draft.trim();
 
@@ -73,7 +81,7 @@ export function CommentsSheet({
   return (
     <Sheet
       open={open}
-      onClose={onClose}
+      onClose={close}
       titleId="comments-title"
       title={`Comments · ${comments.length}`}
       scrollRef={scrollRef}
@@ -126,6 +134,7 @@ export function CommentsSheet({
       ) : (
         comments.map((c, i) => {
           const isNew = c.time === "now";
+          const showActions = actionsFor === c.id;
           return (
             <Animated.View
               key={c.id}
@@ -141,14 +150,69 @@ export function CommentsSheet({
               }
               className={`py-4 ${i > 0 ? "border-t border-line" : ""}`}
             >
-              <View className="mb-1 flex-row items-baseline justify-between gap-4">
-                <Text
-                  className={`font-display text-xs font-medium ${isNew ? "text-ink" : "text-muted"}`}
-                >
-                  {c.author}
-                </Text>
-                <Text className="font-display text-xs text-muted">{c.time}</Text>
+              <View className="mb-1 flex-row items-center justify-between gap-4">
+                <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                  <Text
+                    numberOfLines={1}
+                    className={`shrink font-display text-xs font-medium ${isNew ? "text-ink" : "text-muted"}`}
+                  >
+                    {c.author}
+                  </Text>
+                  {c.op && (
+                    <View className="rounded-[4px] bg-wheat px-1.5 py-0.5">
+                      <Text className="font-display text-[10px] font-extrabold tracking-wide text-mahogany">
+                        OP
+                      </Text>
+                    </View>
+                  )}
+                </View>
+                <View className="flex-row items-center gap-3">
+                  <Text className="font-display text-xs text-muted">{c.time}</Text>
+                  {!c.mine && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`Options for ${c.author}`}
+                      accessibilityState={{ expanded: showActions }}
+                      hitSlop={8}
+                      onPress={() =>
+                        setActionsFor(showActions ? null : c.id)
+                      }
+                    >
+                      <MoreHorizontal color={MUTED} size={16} />
+                    </Pressable>
+                  )}
+                </View>
               </View>
+
+              {showActions && (
+                <View className="mb-2 flex-row gap-2">
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setActionsFor(null);
+                      onReport(c);
+                    }}
+                    className="rounded-[6px] border border-line px-3 py-1.5 active:bg-ink/5"
+                  >
+                    <Text className="font-display text-xs font-medium text-ink">
+                      Report comment
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setActionsFor(null);
+                      onBlock(c);
+                    }}
+                    className="rounded-[6px] border border-burgundy px-3 py-1.5 active:bg-ink/5"
+                  >
+                    <Text className="font-display text-xs font-medium text-burgundy">
+                      Block {c.author.startsWith("You") ? "this user" : c.author}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+
               <Text className="font-serif text-base leading-relaxed text-ink">
                 {c.text}
               </Text>

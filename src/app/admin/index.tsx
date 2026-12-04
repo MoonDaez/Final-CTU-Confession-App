@@ -20,14 +20,23 @@ import type {
   AccountTab,
   AdminAccountList,
   AdminAccountRow,
+  AdminCommentList,
+  AdminCommentRow,
   AdminReportList,
   AdminReportRow,
+  CommentTab,
   ReportTab,
 } from "../../types/admin";
 import { plural, reasonLabel, timeAgo } from "../../utils/adminFormat";
 
 const INK = "#700D0A";
-type Section = "reports" | "accounts";
+type Section = "reports" | "comments" | "accounts";
+
+const SECTION_TITLES: Record<Section, string> = {
+  reports: "Reports",
+  comments: "Comments",
+  accounts: "Accounts",
+};
 
 const errText = (e: unknown) =>
   e instanceof Error ? e.message : "Something went wrong.";
@@ -37,8 +46,10 @@ export default function AdminHome() {
   const bar = useAdminToast();
   const [section, setSection] = useState<Section>("reports");
   const [reportTab, setReportTab] = useState<ReportTab>("pending");
+  const [commentTab, setCommentTab] = useState<CommentTab>("open");
   const [accountTab, setAccountTab] = useState<AccountTab>("flagged");
   const [reportData, setReportData] = useState<AdminReportList | null>(null);
+  const [commentData, setCommentData] = useState<AdminCommentList | null>(null);
   const [accountData, setAccountData] = useState<AdminAccountList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -48,6 +59,8 @@ export default function AdminHome() {
     try {
       if (section === "reports")
         setReportData(await api<AdminReportList>(`/admin/reports?tab=${reportTab}`));
+      else if (section === "comments")
+        setCommentData(await api<AdminCommentList>(`/admin/comments?tab=${commentTab}`));
       else
         setAccountData(await api<AdminAccountList>(`/admin/accounts?tab=${accountTab}`));
       setError(null);
@@ -56,7 +69,7 @@ export default function AdminHome() {
     } finally {
       setRefreshing(false);
     }
-  }, [section, reportTab, accountTab]);
+  }, [section, reportTab, commentTab, accountTab]);
 
   // Reload whenever this screen comes back into view (e.g. after a review).
   useFocusEffect(
@@ -66,6 +79,7 @@ export default function AdminHome() {
   );
 
   const reports = reportData?.tab === reportTab ? reportData : null;
+  const comments = commentData?.tab === commentTab ? commentData : null;
   const accounts = accountData?.tab === accountTab ? accountData : null;
 
   const open = (path: string) => router.push(path as Href);
@@ -111,11 +125,11 @@ export default function AdminHome() {
           accessibilityRole="header"
           className="font-display text-[34px] font-extrabold tracking-tight text-burgundy"
         >
-          {section === "reports" ? "Reports" : "Accounts"}
+          {SECTION_TITLES[section]}
         </Text>
         <View className="flex-row items-center gap-3">
           <AdminStamp />
-          {section === "reports" && (
+          {section !== "accounts" && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Moderation log"
@@ -134,6 +148,7 @@ export default function AdminHome() {
           onChange={setSection}
           options={[
             { key: "reports", label: "Reports" },
+            { key: "comments", label: "Comments" },
             { key: "accounts", label: "Accounts" },
           ]}
         />
@@ -142,7 +157,9 @@ export default function AdminHome() {
       <Text className="mb-4 mt-4 font-display text-base text-muted">
         {section === "reports"
           ? "Review flagged confessions. Authors stay anonymous."
-          : "Accounts with repeated violations. Names and emails stay hidden."}
+          : section === "comments"
+            ? "Review flagged comments. Reporters stay anonymous."
+            : "Accounts with repeated violations. Names and emails stay hidden."}
       </Text>
 
       {section === "reports" ? (
@@ -152,6 +169,16 @@ export default function AdminHome() {
           options={[
             { key: "pending", label: "Pending", count: reportData?.counts.pending },
             { key: "resolved", label: "Resolved" },
+            { key: "dismissed", label: "Dismissed" },
+          ]}
+        />
+      ) : section === "comments" ? (
+        <FilterChips
+          value={commentTab}
+          onChange={setCommentTab}
+          options={[
+            { key: "open", label: "Open", count: commentData?.counts.open },
+            { key: "removed", label: "Removed" },
             { key: "dismissed", label: "Dismissed" },
           ]}
         />
@@ -191,6 +218,29 @@ export default function AdminHome() {
                 busy={busyId === r.id}
                 onReview={() => open(`/admin/report/${r.id}`)}
                 onRestore={() => restore(r)}
+              />
+            ))
+          )
+        ) : section === "comments" ? (
+          !comments ? (
+            <LoadingBlock />
+          ) : comments.comments.length === 0 ? (
+            <EmptyState
+              title={
+                commentTab === "open"
+                  ? "Nothing to review. All clear."
+                  : commentTab === "removed"
+                    ? "No removed comments yet."
+                    : "No dismissed comment reports."
+              }
+            />
+          ) : (
+            comments.comments.map((c) => (
+              <CommentCard
+                key={c.id}
+                row={c}
+                tab={commentTab}
+                onReview={() => open(`/admin/comment/${c.id}`)}
               />
             ))
           )
@@ -270,6 +320,56 @@ function ReportCard({
         ) : (
           <OutlineButton label="Review" onPress={onReview} />
         )}
+      </View>
+    </AdminCard>
+  );
+}
+
+function CommentCard({
+  row,
+  tab,
+  onReview,
+}: {
+  row: AdminCommentRow;
+  tab: CommentTab;
+  onReview: () => void;
+}) {
+  const left =
+    tab === "open"
+      ? ` · ${plural(row.openReports, "report")}`
+      : tab === "dismissed"
+        ? ` · Dismissed ${timeAgo(row.dismissedAt)}`
+        : ` · Removed ${timeAgo(row.deletedAt)}`;
+  const right =
+    tab === "open" ? timeAgo(row.lastReportedAt) : plural(row.totalReports, "report");
+  const tag =
+    tab === "removed" ? reasonLabel(row.deletedReason) : reasonLabel(row.topReason);
+
+  return (
+    <AdminCard>
+      <View className="flex-row items-center justify-between gap-3">
+        <Text className="flex-1 font-display text-base" numberOfLines={1}>
+          <Text className="font-extrabold text-mahogany">On #{row.confessionNumber}</Text>
+          <Text className="font-bold text-muted">{left}</Text>
+        </Text>
+        <Text className="font-display text-sm font-bold text-muted">{right}</Text>
+      </View>
+
+      <View className="mt-3 flex-row flex-wrap items-center gap-2">
+        {tag ? <Tag label={tag} /> : null}
+        <Tag label={`ACCOUNT #${row.alias}`} />
+        {!row.authorActive && <Tag solid label="DISABLED" />}
+      </View>
+
+      <Text
+        numberOfLines={3}
+        className="mt-3 font-display text-base font-bold leading-snug text-burgundy"
+      >
+        “{row.text}”
+      </Text>
+
+      <View className="mt-4">
+        <OutlineButton label="Review" onPress={onReview} />
       </View>
     </AdminCard>
   );

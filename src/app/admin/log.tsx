@@ -21,6 +21,9 @@ const ACTION_LABELS: Record<string, string> = {
   account_disabled: "ACCOUNT DELETED",
   account_restored: "ACCOUNT RESTORED",
   account_kept: "ACCOUNT KEPT",
+  comment_deleted: "COMMENT DELETED",
+  comment_dismissed: "COMMENT DISMISSED",
+  comment_restored: "COMMENT RESTORED",
 };
 
 function subject(row: AdminLogRow): string {

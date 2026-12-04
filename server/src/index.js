@@ -5,6 +5,7 @@ import { pool } from "./db.js";
 import authRoutes from "./routes/auth.js";
 import confessionRoutes from "./routes/confessions.js";
 import adminRoutes from "./routes/admin.js";
+import notificationRoutes from "./routes/notifications.js";
 import { requireAuth } from "./middleware/requireAuth.js";
 import { requireAdmin } from "./middleware/requireAdmin.js";
 
@@ -30,6 +31,7 @@ app.get("/health", async (req, res) => {
 app.use("/auth", authRoutes);
 app.use("/confessions", requireAuth, confessionRoutes);
 app.use("/admin", requireAuth, requireAdmin, adminRoutes);
+app.use("/notifications", requireAuth, notificationRoutes);
 
 const port = process.env.PORT || 3000;
 app.listen(port, "0.0.0.0", () => console.log(`API running on port ${port}`));

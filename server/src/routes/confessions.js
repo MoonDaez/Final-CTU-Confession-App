@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { pool } from "../db.js";
+import { sendPushToUser } from "../push.js";
 
 // Mounted behind requireAuth, so req.user.id is always set.
 const router = Router();
@@ -56,6 +57,8 @@ async function getConfession(id, userId) {
 
 // "Anonymous #N": N is the order in which each person first commented on
 // THIS confession. It is stable, unique per thread, and reveals no identity.
+// Hidden: soft-deleted comments, comments from disabled accounts, comments
+// the viewer already reported, and comments blocked in either direction.
 async function listComments(confessionId, userId) {
   const { rows } = await pool.query(
     `WITH firsts AS (
@@ -65,10 +68,20 @@ async function listComments(confessionId, userId) {
        GROUP BY author_id
      )
      SELECT cm.id, cm.body AS text, cm.created_at, f.n::int AS anon_no,
-            (cm.author_id = $2) AS mine
+            (cm.author_id = $2) AS mine,
+            (cm.author_id = c.author_id) AS op
      FROM comments cm
+     JOIN confessions c ON c.id = cm.confession_id
+     JOIN users u ON u.id = cm.author_id
      JOIN firsts f ON f.author_id = cm.author_id
-     WHERE cm.confession_id = $1 AND cm.deleted_at IS NULL
+     WHERE cm.confession_id = $1
+       AND cm.deleted_at IS NULL
+       AND u.is_active AND u.disabled_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM comment_reports cr
+                       WHERE cr.comment_id = cm.id AND cr.reporter_id = $2)
+       AND NOT EXISTS (SELECT 1 FROM blocks b
+                       WHERE (b.blocker_id = $2 AND b.blocked_id = cm.author_id)
+                          OR (b.blocker_id = cm.author_id AND b.blocked_id = $2))
      ORDER BY cm.created_at`,
     [confessionId, userId],
   );
@@ -78,6 +91,7 @@ async function listComments(confessionId, userId) {
     text: r.text,
     createdAt: r.created_at,
     mine: r.mine,
+    op: r.op,
   }));
 }
 
@@ -96,6 +110,12 @@ router.get("/", async (req, res) => {
     where.push(
       `NOT EXISTS (SELECT 1 FROM reports rp
                    WHERE rp.confession_id = f.id AND rp.reporter_id = $1)`,
+    );
+
+    // Posts by people this person blocked are hidden too.
+    where.push(
+      `NOT EXISTS (SELECT 1 FROM blocks b
+                   WHERE b.blocker_id = $1 AND b.blocked_id = c.author_id)`,
     );
 
     const category = String(req.query.category ?? "");
@@ -154,6 +174,17 @@ router.get("/mine", async (req, res) => {
       stats: stats.rows[0] ?? { confessions: 0, hearts: 0, comments: 0 },
       confessions: rows.map(toConfession),
     });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// ---- GET /confessions/:id  (one post; used when opening a notification) --
+router.get("/:id", async (req, res) => {
+  try {
+    const confession = await getConfession(req.params.id, req.user.id);
+    if (!confession) return res.status(404).json({ error: "Post not found." });
+    res.json({ confession });
   } catch (err) {
     fail(res, err);
   }
@@ -262,6 +293,21 @@ router.post("/:id/comments", async (req, res) => {
       `INSERT INTO comments (confession_id, author_id, body) VALUES ($1, $2, $3) RETURNING id`,
       [req.params.id, req.user.id, text],
     );
+
+    // Tell the author (never the commenter's identity).
+    const owner = await pool.query(
+      `SELECT author_id FROM confessions WHERE id = $1`,
+      [req.params.id],
+    );
+    const authorId = owner.rows[0]?.author_id;
+    if (authorId && authorId !== req.user.id) {
+      void sendPushToUser(authorId, {
+        title: "New comment on your confession",
+        body: text.length > 90 ? `${text.slice(0, 90)}…` : text,
+        data: { confessionId: req.params.id },
+      }).catch((err) => console.error("Push failed:", err));
+    }
+
     const all = await listComments(req.params.id, req.user.id);
     res.status(201).json({ comment: all.find((c) => c.id === ins.rows[0].id) });
   } catch (err) {
@@ -287,6 +333,78 @@ router.post("/:id/report", async (req, res) => {
       [req.params.id, req.user.id, reason, details],
     );
     res.status(201).json({ ok: true });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// ---- Comment reports and blocking ---------------------------------------
+// The client only knows the per-thread "Anonymous #N" label, so it sends the
+// comment id; the server resolves who wrote it. Both actions are anonymous.
+
+async function getCommentFor(confessionId, commentId) {
+  const { rows } = await pool.query(
+    `SELECT id, author_id, deleted_at FROM comments
+     WHERE id = $1 AND confession_id = $2`,
+    [commentId, confessionId],
+  );
+  return rows[0] ?? null;
+}
+
+// POST /confessions/:id/comments/:commentId/report  { reason, details? }
+router.post("/:id/comments/:commentId/report", async (req, res) => {
+  try {
+    const reason = req.body.reason;
+    const details = String(req.body.details ?? "").trim().slice(0, 255) || null;
+    if (!REPORT_REASONS.includes(reason))
+      return res.status(400).json({ error: "Pick a reason." });
+    if (!UUID_RE.test(req.params.commentId))
+      return res.status(404).json({ error: "Comment not found." });
+    if (!(await getConfession(req.params.id, req.user.id)))
+      return res.status(404).json({ error: "Post not found." });
+
+    const comment = await getCommentFor(req.params.id, req.params.commentId);
+    if (!comment || comment.deleted_at)
+      return res.status(404).json({ error: "Comment not found." });
+    if (comment.author_id === req.user.id)
+      return res.status(400).json({ error: "You can't report your own comment." });
+
+    await pool.query(
+      `INSERT INTO comment_reports (comment_id, reporter_id, reason, details)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (comment_id, reporter_id) DO NOTHING`,
+      [req.params.commentId, req.user.id, reason, details],
+    );
+    res.status(201).json({ ok: true });
+  } catch (err) {
+    fail(res, err);
+  }
+});
+
+// POST /confessions/:id/comments/:commentId/block
+// Hides that person's comments in every thread and their posts in the feed.
+router.post("/:id/comments/:commentId/block", async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.commentId))
+      return res.status(404).json({ error: "Comment not found." });
+    if (!(await getConfession(req.params.id, req.user.id)))
+      return res.status(404).json({ error: "Post not found." });
+
+    const comment = await getCommentFor(req.params.id, req.params.commentId);
+    if (!comment || comment.deleted_at)
+      return res.status(404).json({ error: "Comment not found." });
+    if (comment.author_id === req.user.id)
+      return res.status(400).json({ error: "You can't block yourself." });
+
+    await pool.query(
+      `INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1, $2)
+       ON CONFLICT DO NOTHING`,
+      [req.user.id, comment.author_id],
+    );
+    res.json({
+      ok: true,
+      comments: await listComments(req.params.id, req.user.id),
+    });
   } catch (err) {
     fail(res, err);
   }

@@ -48,19 +48,27 @@ async function tx(fn) {
   }
 }
 
-// Posts the author deleted themselves are not moderation items.
-const NOT_SELF_DELETED = `c.deleted_reason IS DISTINCT FROM 'author'`;
+// Posts the author deleted themselves (or deleted with their account) are
+// not moderation items.
+const NOT_SELF_DELETED =
+  `c.deleted_reason IS DISTINCT FROM 'author'
+   AND c.deleted_reason IS DISTINCT FROM 'account_deleted'`;
 const DISMISSED_AT = `(SELECT MAX(r.resolved_at) FROM reports r
                        WHERE r.confession_id = q.confession_id AND r.status = 'dismissed')`;
 
 // ---- GET /admin/summary  (badge on the Admin tab) ------------------------
 router.get("/summary", handle(async (req, res) => {
-  const { rows } = await pool.query(
+  const posts = await pool.query(
     `SELECT COUNT(*)::int AS pending
      FROM admin_report_queue q JOIN confessions c ON c.id = q.confession_id
      WHERE q.tab = 'pending' AND ${NOT_SELF_DELETED}`,
   );
-  res.json({ pending: rows[0].pending });
+  const comments = await pool.query(
+    `SELECT COUNT(DISTINCT cr.comment_id)::int AS pending
+     FROM comment_reports cr JOIN comments cm ON cm.id = cr.comment_id
+     WHERE cr.status = 'open' AND cm.deleted_at IS NULL`,
+  );
+  res.json({ pending: posts.rows[0].pending + comments.rows[0].pending });
 }));
 
 // ---- GET /admin/reports?tab=pending|resolved|dismissed --------------------
@@ -207,6 +215,8 @@ router.post("/confessions/:id/restore", handle(async (req, res) => {
     if (!rows[0].deleted_at) throw new HttpError(409, "This confession is not deleted.");
     if (rows[0].deleted_reason === "author")
       throw new HttpError(409, "The author deleted this post. It can't be restored.");
+    if (rows[0].deleted_reason === "account_deleted")
+      throw new HttpError(409, "The author deleted their account. It can't be restored.");
 
     await db.query(
       `UPDATE confessions SET deleted_at = NULL, deleted_by = NULL, deleted_reason = NULL
@@ -228,8 +238,11 @@ router.post("/confessions/:id/restore", handle(async (req, res) => {
 
 // ---- GET /admin/log?filter=all|deleted|dismissed|restored -----------------
 router.get("/log", handle(async (req, res) => {
-  const action = ["deleted", "dismissed", "restored"].includes(req.query.filter)
+  const filter = ["deleted", "dismissed", "restored"].includes(req.query.filter)
     ? req.query.filter
+    : null;
+  const actions = filter
+    ? [filter, `comment_${filter}`]
     : null;
   const { rows } = await pool.query(
     `SELECT m.id, m.action, m.reason, m.created_at AS "createdAt",
@@ -238,10 +251,10 @@ router.get("/log", handle(async (req, res) => {
                  THEN UPPER(SUBSTR(MD5(m.target_user_id::text), 1, 6)) END AS alias
      FROM moderation_log m
      LEFT JOIN confessions c ON c.id = m.confession_id
-     WHERE ($1::text IS NULL OR m.action = $1)
+     WHERE ($1::text[] IS NULL OR m.action = ANY($1))
      ORDER BY m.created_at DESC
      LIMIT 100`,
-    [action],
+    [actions],
   );
   res.json({ log: rows });
 }));
@@ -341,6 +354,163 @@ router.post("/accounts/:id/keep", handle(async (req, res) => {
       `INSERT INTO moderation_log (admin_id, target_user_id, action)
        VALUES ($1, $2, 'account_kept')`,
       [req.user.id, req.params.id],
+    );
+  });
+  res.json({ ok: true });
+}));
+
+// ---- Comment reports ------------------------------------------------------
+// One row per reported comment. The author is shown only as an alias.
+const COMMENT_ROW = `
+  SELECT cm.id,
+         cm.confession_id AS "confessionId",
+         c.confession_no::int AS "confessionNumber",
+         cm.body AS text,
+         cm.created_at AS "createdAt",
+         cm.deleted_at AS "deletedAt",
+         cm.deleted_reason AS "deletedReason",
+         c.body AS "confessionText",
+         u.is_active AS "authorActive",
+         UPPER(SUBSTR(MD5(cm.author_id::text), 1, 6)) AS alias,
+         COUNT(*)::int AS "totalReports",
+         COUNT(*) FILTER (WHERE cr.status = 'open')::int AS "openReports",
+         (ARRAY_AGG(cr.reason ORDER BY cr.created_at DESC))[1] AS "topReason",
+         MAX(cr.created_at) AS "lastReportedAt",
+         (SELECT MAX(cr2.resolved_at) FROM comment_reports cr2
+           WHERE cr2.comment_id = cm.id AND cr2.status = 'dismissed') AS "dismissedAt"
+  FROM comment_reports cr
+  JOIN comments cm ON cm.id = cr.comment_id
+  JOIN confessions c ON c.id = cm.confession_id
+  JOIN users u ON u.id = cm.author_id
+  WHERE cm.deleted_reason IS DISTINCT FROM 'account_deleted'
+  GROUP BY cm.id, c.confession_no, c.body, u.is_active`;
+
+const commentStatus = (r) =>
+  r.openReports > 0 ? "open" : r.deletedAt ? "removed" : "dismissed";
+
+// GET /admin/comments?tab=open|removed|dismissed
+router.get("/comments", handle(async (req, res) => {
+  const tab = ["open", "removed", "dismissed"].includes(req.query.tab)
+    ? req.query.tab
+    : "open";
+
+  const { rows } = await pool.query(COMMENT_ROW);
+  const counted = rows.map((r) => ({ ...r, status: commentStatus(r) }));
+  const counts = { open: 0, removed: 0, dismissed: 0 };
+  counted.forEach((r) => (counts[r.status] += 1));
+
+  const key = tab === "removed" ? "deletedAt" : tab === "dismissed" ? "dismissedAt" : "lastReportedAt";
+  const comments = counted
+    .filter((r) => r.status === tab)
+    .sort((a, b) => String(b[key] ?? "").localeCompare(String(a[key] ?? "")));
+
+  res.json({ tab, counts, comments });
+}));
+
+// GET /admin/comments/:id  (detail; :id = comment id)
+router.get("/comments/:id", handle(async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT * FROM (${COMMENT_ROW}) x WHERE x.id = $1`,
+    [req.params.id],
+  );
+  const comment = rows[0];
+  if (!comment) throw new HttpError(404, "Comment not found.");
+
+  const reasons = await pool.query(
+    `SELECT reason, COUNT(*)::int AS count FROM comment_reports
+     WHERE comment_id = $1 AND ($2::boolean = FALSE OR status = 'open')
+     GROUP BY reason ORDER BY count DESC`,
+    [req.params.id, comment.openReports > 0],
+  );
+  res.json({
+    comment: { ...comment, status: commentStatus(comment), reasons: reasons.rows },
+  });
+}));
+
+// POST /admin/comments/:id/delete  { reason }
+router.post("/comments/:id/delete", handle(async (req, res) => {
+  const reason = req.body.reason;
+  if (!DELETE_REASONS.includes(reason)) throw new HttpError(400, "Pick a reason.");
+  await tx(async (db) => {
+    const { rows } = await db.query(
+      `SELECT confession_id, deleted_at, deleted_reason FROM comments
+       WHERE id = $1 FOR UPDATE`,
+      [req.params.id],
+    );
+    const comment = rows[0];
+    if (!comment) throw new HttpError(404, "Comment not found.");
+    if (comment.deleted_at) throw new HttpError(409, "This comment is already deleted.");
+
+    await db.query(
+      `UPDATE comments SET deleted_at = NOW(), deleted_by = $2, deleted_reason = $3
+       WHERE id = $1`,
+      [req.params.id, req.user.id, reason],
+    );
+    await db.query(
+      `UPDATE comment_reports SET status = 'removed', resolved_by = $2, resolved_at = NOW()
+       WHERE comment_id = $1 AND status = 'open'`,
+      [req.params.id, req.user.id],
+    );
+    await db.query(
+      `INSERT INTO moderation_log (admin_id, confession_id, action, reason)
+       VALUES ($1, $2, 'comment_deleted', $3)`,
+      [req.user.id, comment.confession_id, reason],
+    );
+  });
+  res.json({ ok: true });
+}));
+
+// POST /admin/comments/:id/dismiss
+router.post("/comments/:id/dismiss", handle(async (req, res) => {
+  await tx(async (db) => {
+    const { rows } = await db.query(
+      `SELECT confession_id FROM comments WHERE id = $1 FOR UPDATE`,
+      [req.params.id],
+    );
+    if (!rows[0]) throw new HttpError(404, "Comment not found.");
+    const r = await db.query(
+      `UPDATE comment_reports SET status = 'dismissed', resolved_by = $2, resolved_at = NOW()
+       WHERE comment_id = $1 AND status = 'open'`,
+      [req.params.id, req.user.id],
+    );
+    if (!r.rowCount) throw new HttpError(409, "No pending reports on this comment.");
+    await db.query(
+      `INSERT INTO moderation_log (admin_id, confession_id, action)
+       VALUES ($1, $2, 'comment_dismissed')`,
+      [req.user.id, rows[0].confession_id],
+    );
+  });
+  res.json({ ok: true });
+}));
+
+// POST /admin/comments/:id/restore
+router.post("/comments/:id/restore", handle(async (req, res) => {
+  await tx(async (db) => {
+    const { rows } = await db.query(
+      `SELECT confession_id, deleted_at, deleted_reason FROM comments
+       WHERE id = $1 FOR UPDATE`,
+      [req.params.id],
+    );
+    const comment = rows[0];
+    if (!comment) throw new HttpError(404, "Comment not found.");
+    if (!comment.deleted_at) throw new HttpError(409, "This comment is not deleted.");
+    if (comment.deleted_reason === "account_deleted")
+      throw new HttpError(409, "The author deleted their account. It can't be restored.");
+
+    await db.query(
+      `UPDATE comments SET deleted_at = NULL, deleted_by = NULL, deleted_reason = NULL
+       WHERE id = $1`,
+      [req.params.id],
+    );
+    await db.query(
+      `UPDATE comment_reports SET status = 'open', resolved_by = NULL, resolved_at = NULL
+       WHERE comment_id = $1 AND status = 'removed'`,
+      [req.params.id],
+    );
+    await db.query(
+      `INSERT INTO moderation_log (admin_id, confession_id, action)
+       VALUES ($1, $2, 'comment_restored')`,
+      [req.user.id, comment.confession_id],
     );
   });
   res.json({ ok: true });

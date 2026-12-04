@@ -40,6 +40,7 @@ export function Sheet({
   children,
 }: SheetProps) {
   const sheetRef = useRef<BottomSheetModal>(null);
+  const isOpenRef = useRef(false);
   const insets = useSafeAreaInsets();
   const points = useMemo(() => snapPoints, [snapPoints.join(",")]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -49,19 +50,26 @@ export function Sheet({
     easing: Easing.bezier(0.23, 1, 0.32, 1),
   });
 
-  //ADRIAN - I just added right now
+  // The `open` prop drives the sheet, but only dismiss a sheet that is actually
+  // up. Dismissing an un-presented or already-unmounted modal leaves gorhom's
+  // status stuck at DISMISSING, and every later present() renders nothing.
   useEffect(() => {
-    console.log('Sheet open =', open, 'ref =', !!sheetRef.current);
-    if (open) sheetRef.current?.present();
-    else sheetRef.current?.dismiss();
+    if (open) {
+      isOpenRef.current = true;
+      sheetRef.current?.present();
+    } else if (isOpenRef.current) {
+      isOpenRef.current = false;
+      sheetRef.current?.dismiss();
+    }
   }, [open]);
 
-
-  // The `open` prop drives the sheet.
-  useEffect(() => {
-    if (open) sheetRef.current?.present();
-    else sheetRef.current?.dismiss();
-  }, [open]);
+  // Backdrop taps and swipe-down dismiss the modal without going through
+  // `open`; clear the flag before notifying the parent so the effect above
+  // doesn't dismiss the already-unmounted modal.
+  const handleDismiss = useCallback(() => {
+    isOpenRef.current = false;
+    onClose();
+  }, [onClose]);
 
   // Replaces the Escape key: the Android back button closes the sheet.
   useEffect(() => {
@@ -94,7 +102,7 @@ export function Sheet({
       snapPoints={points}
       enableDynamicSizing={false}
       animationConfigs={animationConfigs}
-      onDismiss={onClose} // swipe-down or backdrop tap tells the parent
+      onDismiss={handleDismiss} // swipe-down or backdrop tap tells the parent
       backdropComponent={renderBackdrop}
       keyboardBehavior="interactive"
       keyboardBlurBehavior="restore"

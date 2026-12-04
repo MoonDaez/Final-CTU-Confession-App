@@ -11,6 +11,7 @@ import { StyleSheet, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { Toaster } from "sonner-native";
 import { FullScreenLoader } from "../components/FullScreenLoader";
+import { NotificationRouter } from "../components/NotificationRouter";
 import { AuthProvider, useAuth } from "../contexts/AuthContexts";
 import { ConfessionsProvider } from "../contexts/ConfessionContext";
 
@@ -58,6 +59,7 @@ export default function RootLayout() {
         <AuthProvider>
           <ConfessionsProvider>
             <RootNavigator />
+            <NotificationRouter />
           </ConfessionsProvider>
         </AuthProvider>
       </BottomSheetModalProvider>

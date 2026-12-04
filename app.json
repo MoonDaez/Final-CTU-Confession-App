@@ -8,9 +8,11 @@
     "scheme": "ctuconfessions",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/expo.icon",
+      "bundleIdentifier": "com.ctu.confessions"
     },
     "android": {
+      "package": "com.ctu.confessions",
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -35,7 +37,14 @@
         }
       ],
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-notifications",
+        {
+          "color": "#700D0A",
+          "defaultChannel": "comments"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

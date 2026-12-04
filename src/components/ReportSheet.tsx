@@ -1,6 +1,6 @@
 import { BottomSheetTextInput } from "@gorhom/bottom-sheet";
 import { cssInterop } from "nativewind";
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { reportReasons } from "../data/reportReasons";
 import type { ReportReason } from "../types/confession";
@@ -13,67 +13,92 @@ const MUTED = "#7A5650"; // muted
 
 interface ReportSheetProps {
   open: boolean;
-  postNumber: number | null;
+  title: string;
   onClose: () => void;
-  onSubmit: (reason: ReportReason, details: string) => void;
+  /** Rejects when the report couldn't be sent, so the sheet can show why. */
+  onSubmit: (reason: ReportReason, details: string) => Promise<void>;
 }
 
 export function ReportSheet({
   open,
-  postNumber,
+  title,
   onClose,
   onSubmit,
 }: ReportSheetProps) {
   const [reason, setReason] = useState<ReportReason | null>(null);
   const [details, setDetails] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) {
-      setReason(null);
-      setDetails("");
-    }
-  }, [open]);
+  // Every dismissal path goes through Sheet's onDismiss, so resetting here is enough.
+  const close = () => {
+    setReason(null);
+    setDetails("");
+    setError(null);
+    setSending(false);
+    onClose();
+  };
 
   const needsDetails = reason === "other";
   const canSubmit =
-    reason !== null && (!needsDetails || details.trim().length > 0);
+    reason !== null && (!needsDetails || details.trim().length > 0) && !sending;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!reason || !canSubmit) return;
-    onSubmit(reason, details.trim());
+    setSending(true);
+    setError(null);
+    try {
+      await onSubmit(reason, details.trim());
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Couldn’t send the report. Please try again.",
+      );
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
     <Sheet
       open={open}
-      onClose={onClose}
-      title={`Report Anonymous #${postNumber ?? ""}`}
-      description="Admins review every report and remove posts that break the rules. The poster won’t know who reported it."
+      onClose={close}
+      title={title}
+      description="Admins review every report and remove content that breaks the rules. Nobody will know who reported it."
       snapPoints={["85%"]}
       footer={
-        <View className="flex-row items-center justify-end gap-2 border-t border-dashed border-line px-6 py-3">
-          <Pressable
-            accessibilityRole="button"
-            onPress={onClose}
-            className="rounded-[6px] px-4 py-2.5 active:bg-ink/5"
-          >
-            <Text className="font-display text-sm font-medium text-ink">
-              Cancel
+        <View className="border-t border-dashed border-line px-6 py-3">
+          {error && (
+            <Text className="mb-2 font-display text-xs font-semibold text-burgundy">
+              {error}
             </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityState={{ disabled: !canSubmit }}
-            disabled={!canSubmit}
-            onPress={handleSubmit}
-            className={`rounded-[6px] bg-heart px-5 py-2.5 active:opacity-90 ${
-              canSubmit ? "" : "opacity-30"
-            }`}
-          >
-            <Text className="font-display text-sm font-semibold text-card">
-              Send report
-            </Text>
-          </Pressable>
+          )}
+          <View className="flex-row items-center justify-end gap-2">
+            <Pressable
+              accessibilityRole="button"
+              onPress={close}
+              disabled={sending}
+              className="rounded-[6px] px-4 py-2.5 active:bg-ink/5 disabled:opacity-50"
+            >
+              <Text className="font-display text-sm font-medium text-ink">
+                Cancel
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ disabled: !canSubmit, busy: sending }}
+              disabled={!canSubmit}
+              onPress={handleSubmit}
+              className={`rounded-[6px] bg-heart px-5 py-2.5 active:opacity-90 ${
+                canSubmit ? "" : "opacity-30"
+              }`}
+            >
+              <Text className="font-display text-sm font-semibold text-card">
+                {sending ? "Sending…" : "Send report"}
+              </Text>
+            </Pressable>
+          </View>
         </View>
       }
     >

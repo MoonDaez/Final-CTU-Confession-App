@@ -38,6 +38,8 @@ interface ServerComment {
   author: string;
   text: string;
   createdAt: string;
+  mine: boolean;
+  op: boolean;
 }
 
 interface ConfessionsContextValue {
@@ -56,7 +58,16 @@ interface ConfessionsContextValue {
   addComment: (id: string, text: string) => Promise<void>;
   addPost: (text: string, category: ConfessionCategory) => Promise<Confession>;
   deletePost: (id: string) => Promise<void>;
-  reportPost: (id: string, reason: ReportReason, details: string) => void;
+  reportPost: (id: string, reason: ReportReason, details: string) => Promise<void>;
+  reportComment: (
+    postId: string,
+    commentId: string,
+    reason: ReportReason,
+    details: string,
+  ) => Promise<void>;
+  blockCommenter: (postId: string, commentId: string) => Promise<void>;
+  /** Opens a post (e.g. from a notification), loading it if it isn't cached. */
+  focusPost: (id: string) => Promise<void>;
 }
 
 const ConfessionsContext = createContext<ConfessionsContextValue | null>(null);
@@ -95,6 +106,8 @@ const toComment = (c: ServerComment): ConfessionComment => ({
   author: c.author,
   text: c.text,
   time: timeAgo(c.createdAt),
+  mine: c.mine,
+  op: c.op,
 });
 
 export function ConfessionsProvider({
@@ -265,19 +278,78 @@ export function ConfessionsProvider({
     [moveOffIfCurrent, token],
   );
 
-  // Hides the post for this person right away and tells the admins.
+  // Waits for the server, then hides the post for this person.
   const reportPost = useCallback(
-    (id: string, reason: ReportReason, details: string) => {
+    async (id: string, reason: ReportReason, details: string) => {
+      if (!token) throw new Error("Please log in to continue.");
+      await api(`/confessions/${id}/report`, {
+        method: "POST",
+        body: { reason, details },
+        token,
+      });
       moveOffIfCurrent(id);
       setHiddenIds((s) => new Set(s).add(id));
-      if (token)
-        api(`/confessions/${id}/report`, {
-          method: "POST",
-          body: { reason, details },
-          token,
-        }).catch(() => undefined);
     },
     [moveOffIfCurrent, token],
+  );
+
+  // Reported comments disappear from this person's view right away.
+  const reportComment = useCallback(
+    async (
+      postId: string,
+      commentId: string,
+      reason: ReportReason,
+      details: string,
+    ) => {
+      if (!token) throw new Error("Please log in to continue.");
+      await api(`/confessions/${postId}/comments/${commentId}/report`, {
+        method: "POST",
+        body: { reason, details },
+        token,
+      });
+      setCommentCache((c) => ({
+        ...c,
+        [postId]: (c[postId] ?? []).filter((x) => x.id !== commentId),
+      }));
+    },
+    [token],
+  );
+
+  // Blocks the commenter: their comments vanish here and their posts leave the feed.
+  const blockCommenter = useCallback(
+    async (postId: string, commentId: string) => {
+      if (!token) throw new Error("Please log in to continue.");
+      const { comments } = await api<{ comments: ServerComment[] }>(
+        `/confessions/${postId}/comments/${commentId}/block`,
+        { method: "POST", token },
+      );
+      setCommentCache((c) => ({ ...c, [postId]: comments.map(toComment) }));
+      await refresh();
+    },
+    [refresh, token],
+  );
+
+  const focusPost = useCallback(
+    async (id: string) => {
+      if (posts.some((p) => p.id === id)) {
+        setCurrentId(id);
+        return;
+      }
+      if (!token) return;
+      try {
+        const { confession } = await api<{ confession: ServerConfession }>(
+          `/confessions/${id}`,
+          { token },
+        );
+        const post = toPost(confession);
+        setPosts((p) => (p.some((x) => x.id === id) ? p : [post, ...p]));
+        setReactions((r) => ({ ...r, [id]: confession.myReactions }));
+        setCurrentId(id);
+      } catch {
+        // It may have been deleted since the notification was sent.
+      }
+    },
+    [posts, token],
   );
 
   const value = useMemo<ConfessionsContextValue>(
@@ -298,6 +370,9 @@ export function ConfessionsProvider({
       addPost,
       deletePost,
       reportPost,
+      reportComment,
+      blockCommenter,
+      focusPost,
     }),
     [
       posts,
@@ -315,6 +390,9 @@ export function ConfessionsProvider({
       addPost,
       deletePost,
       reportPost,
+      reportComment,
+      blockCommenter,
+      focusPost,
     ],
   );
 

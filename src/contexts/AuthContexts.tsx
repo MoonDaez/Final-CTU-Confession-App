@@ -25,6 +25,7 @@ interface AuthContextValue {
   register: (input: RegisterInput) => Promise<void>;
   logout: () => Promise<void>;
   updateProfile: (update: ProfileUpdate) => Promise<PrivateProfile>;
+  deleteAccount: (password: string) => Promise<void>;
   requestPasswordReset: (email: string, gmailEmail: string) => Promise<void>;
   resetPassword: (email: string, otp: string, newPassword: string) => Promise<void>;
 }
@@ -111,6 +112,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [token, clearSession],
   );
 
+  const deleteAccount = useCallback(
+    async (password: string) => {
+      try {
+        await authService.deleteAccount(token ?? "", password);
+      } catch (err) {
+        if (err instanceof AuthError && err.status === 401) clearSession();
+        throw err;
+      }
+      // The token is already dead on the server; forget it here too.
+      clearSession();
+    },
+    [token, clearSession],
+  );
+
   const requestPasswordReset = useCallback(
     (email: string, gmailEmail: string) =>
       authService.requestPasswordReset(email, gmailEmail),
@@ -132,6 +147,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       updateProfile,
+      deleteAccount,
       requestPasswordReset,
       resetPassword,
     }),
@@ -143,6 +159,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       updateProfile,
+      deleteAccount,
       requestPasswordReset,
       resetPassword,
     ],

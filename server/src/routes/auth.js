@@ -75,7 +75,7 @@ router.post("/login", async (req, res) => {
     const { email = "", password = "" } = req.body;
     const { rows } = await pool.query(
       `SELECT id, full_name, username, email, role, is_active, disabled_at, password_hash
-       FROM users WHERE email = $1`,
+       FROM users WHERE email = $1 AND deleted_at IS NULL`,
       [email.trim().toLowerCase()],
     );
     const user = rows[0];
@@ -100,7 +100,7 @@ router.get("/me", requireAuth, async (req, res) => {
   try {
     const { rows } = await pool.query(
       `SELECT id, full_name, username, email, role, is_active, created_at
-       FROM users WHERE id = $1`,
+       FROM users WHERE id = $1 AND deleted_at IS NULL`,
       [req.user.id],
     );
     const user = rows[0];
@@ -128,7 +128,7 @@ router.patch("/me", requireAuth, async (req, res) => {
       });
     const { rows } = await pool.query(
       `UPDATE users SET full_name = $1, email = $2, username = COALESCE($3, username)
-       WHERE id = $4 AND is_active
+       WHERE id = $4 AND is_active AND disabled_at IS NULL AND deleted_at IS NULL
        RETURNING id, full_name, username, email, role, created_at`,
       [full_name, email, username, req.user.id],
     );
@@ -151,6 +151,146 @@ router.patch("/me", requireAuth, async (req, res) => {
       });
     console.error(err);
     res.status(500).json({ error: "Server error." });
+  }
+});
+
+// ---------------------------------------------------------------------
+// DELETE /auth/me  { password }
+// Permanently deletes the caller's OWN account. The target comes from the
+// verified token only, so no request can address somebody else's account.
+// Personal data is erased, sessions die immediately (requireAuth re-reads
+// the row on every request), and authored content is removed while other
+// people's threads and the anonymous numbering stay intact.
+// ---------------------------------------------------------------------
+router.delete("/me", requireAuth, async (req, res) => {
+  const password = String(req.body?.password ?? "");
+  if (!password)
+    return res
+      .status(400)
+      .json({ error: "Enter your password to confirm.", field: "password" });
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const found = await client.query(
+      `SELECT id, email, is_active, disabled_at, deleted_at, password_hash
+       FROM users WHERE id = $1 FOR UPDATE`,
+      [req.user.id],
+    );
+    const user = found.rows[0];
+    if (!user || !user.is_active || user.disabled_at || user.deleted_at) {
+      await client.query("ROLLBACK");
+      return res.status(401).json({ error: "Account not available." });
+    }
+    if (!(await bcrypt.compare(password, user.password_hash))) {
+      await client.query("ROLLBACK");
+      return res
+        .status(400)
+        .json({ error: "Password is incorrect.", field: "password" });
+    }
+
+    // Activity with no value once the person is gone.
+    await client.query("DELETE FROM reactions WHERE user_id = $1", [user.id]);
+    await client.query(
+      "DELETE FROM otp_codes WHERE user_id = $1 OR email = $2",
+      [user.id, user.email],
+    );
+
+    // Present in some deployments, unused by the current mobile API.
+    const optional = await client.query(
+      `SELECT to_regclass('public.blocks')         AS blocks,
+              to_regclass('public.push_tokens')    AS push_tokens,
+              to_regclass('public.comment_reports') AS comment_reports`,
+    );
+    if (optional.rows[0].blocks)
+      await client.query(
+        "DELETE FROM blocks WHERE blocker_id = $1 OR blocked_id = $1",
+        [user.id],
+      );
+    if (optional.rows[0].push_tokens)
+      await client.query("DELETE FROM push_tokens WHERE user_id = $1", [user.id]);
+
+    // Authored content is hidden, not physically removed: the rows keep
+    // other people's comment threads and anonymous numbering coherent.
+    const confessions = await client.query(
+      `UPDATE confessions
+       SET deleted_at = NOW(), deleted_by = $1, deleted_reason = 'account_deleted'
+       WHERE author_id = $1 AND deleted_at IS NULL
+       RETURNING id`,
+      [user.id],
+    );
+    if (confessions.rowCount)
+      await client.query(
+        `UPDATE reports SET status = 'dismissed', resolved_at = NOW()
+         WHERE status = 'open'
+           AND confession_id IN (SELECT id FROM confessions WHERE author_id = $1)`,
+        [user.id],
+      );
+    if (optional.rows[0].comment_reports)
+      await client.query(
+        `UPDATE comment_reports SET status = 'dismissed', resolved_at = NOW()
+         WHERE status = 'open'
+           AND comment_id IN (SELECT id FROM comments WHERE author_id = $1)`,
+        [user.id],
+      );
+    // Older schemas have only deleted_at on comments; newer ones also track
+    // who deleted them and why, which the admin screens rely on.
+    const commentCols = await client.query(
+      `SELECT column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name = 'comments'
+         AND column_name IN ('deleted_by', 'deleted_reason')`,
+    );
+    const hasDeletedBy = commentCols.rows.some((r) => r.column_name === "deleted_by");
+    const hasDeletedReason = commentCols.rows.some(
+      (r) => r.column_name === "deleted_reason",
+    );
+    const commentSets = ["deleted_at = NOW()"];
+    if (hasDeletedBy) commentSets.push("deleted_by = $1");
+    if (hasDeletedReason) commentSets.push("deleted_reason = 'account_deleted'");
+    await client.query(
+      `UPDATE comments SET ${commentSets.join(", ")}
+       WHERE author_id = $1 AND deleted_at IS NULL`,
+      [user.id],
+    );
+
+    // Erase the identity. The old email and username become free again, and
+    // the unguessable hash keeps the tombstone unusable even if a future
+    // query forgets to check deleted_at.
+    const unusableHash = await bcrypt.hash(
+      crypto.randomBytes(32).toString("hex"),
+      10,
+    );
+    const suffix = user.id.replace(/-/g, "");
+    await client.query(
+      `UPDATE users
+       SET full_name = 'Deleted account',
+           email = $2,
+           username = $3,
+           password_hash = $4,
+           recovery_email = $2,
+           is_active = FALSE,
+           disabled_at = NOW(),
+           disabled_by = id,
+           disabled_reason = 'self_deleted',
+           deleted_at = NOW()
+       WHERE id = $1`,
+      [
+        user.id,
+        `deleted+${user.id}@ctu.edu.ph`,
+        `deleted_${suffix.slice(0, 20)}`,
+        unusableHash,
+      ],
+    );
+
+    await client.query("COMMIT");
+    res.json({ ok: true });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error(err);
+    res.status(500).json({ error: "Server error." });
+  } finally {
+    client.release();
   }
 });
 
@@ -179,7 +319,8 @@ router.post("/forgot-password", async (req, res) => {
 
     const { rows } = await pool.query(
       `SELECT id, recovery_email FROM users
-       WHERE email = $1 AND recovery_email = $2 AND is_active AND disabled_at IS NULL`,
+       WHERE email = $1 AND recovery_email = $2
+         AND is_active AND disabled_at IS NULL AND deleted_at IS NULL`,
       [email, recovery],
     );
     if (!rows[0])
@@ -251,7 +392,8 @@ router.post("/reset-password", async (req, res) => {
 
     const bad = { error: "Invalid or expired OTP." };
     const userRes = await pool.query(
-      `SELECT id FROM users WHERE email = $1 AND is_active AND disabled_at IS NULL`,
+      `SELECT id FROM users
+       WHERE email = $1 AND is_active AND disabled_at IS NULL AND deleted_at IS NULL`,
       [email],
     );
     if (!userRes.rows[0]) return res.status(400).json(bad);

@@ -11,6 +11,10 @@ export interface ConfessionComment {
   author: string;
   text: string;
   time: string;
+  /** Viewer-only: true when the signed-in user wrote this comment. */
+  mine?: boolean;
+  /** Viewer-only: true when the comment author owns the confession (OP). */
+  op?: boolean;
 }
 
 export interface Confession {

@@ -1,6 +1,6 @@
 import { format } from "date-fns";
 import { useRouter } from "expo-router";
-import { Loader2, Lock, LogOut, Pencil } from "lucide-react-native";
+import { Loader2, Lock, LogOut, Pencil, Trash2 } from "lucide-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import Animated, {
@@ -19,6 +19,7 @@ import {
     validateProfile,
     type ProfileFields,
 } from "../utils/validation";
+import { DeleteAccountSheet } from "./DeletedAccountSheet";
 import { FormAlert } from "./FormAlert";
 import { FormField } from "./FormField";
 import { SubmitButton } from "./SubmitButton";
@@ -27,6 +28,7 @@ import { SubmitButton } from "./SubmitButton";
 // Replace with the `ink` and `muted` values from your tailwind config.
 const INK = "#700D0A";
 const MUTED = "#7A5650";
+const HEART = "#CA4333";
 
 const ghostButton =
   "flex-row items-center gap-1.5 rounded-[6px] border border-burgundy px-3 py-2 disabled:opacity-60";
@@ -56,7 +58,7 @@ function Spinner({ color, size }: { color: string; size: number }) {
 }
 
 export function AccountPanel() {
-  const { user, updateProfile, logout } = useAuth();
+  const { user, updateProfile, logout, deleteAccount } = useAuth();
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [values, setValues] = useState<Record<ProfileFields, string>>({
@@ -68,6 +70,9 @@ export function AccountPanel() {
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   if (!user) return null;
 
@@ -121,6 +126,24 @@ export function AccountPanel() {
     await logout();
     toast("You’ve been logged out");
     router.replace("/(auth)/welcome");
+  };
+
+  const handleDeleteAccount = async (password: string) => {
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteAccount(password);
+      setDeleteOpen(false);
+      toast.success("Your account has been permanently deleted.");
+      router.replace("/(auth)/welcome");
+    } catch (err) {
+      setDeleteError(
+        err instanceof AuthError
+          ? err.message
+          : "Couldn’t delete your account. Please try again.",
+      );
+      setDeleting(false);
+    }
   };
 
   return (
@@ -256,8 +279,41 @@ export function AccountPanel() {
               </Text>
             </Pressable>
           </View>
+
+          <View className="mt-5 border-t border-dashed border-line pt-4">
+            <Text className="font-display text-xs font-extrabold uppercase tracking-widest text-burgundy">
+              Danger zone
+            </Text>
+            <Text className="mt-2 text-xs leading-relaxed text-muted">
+              Permanently delete your account and everything that identifies
+              you. Your confessions and comments are removed. This cannot be
+              undone.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Delete account permanently"
+              onPress={() => {
+                setDeleteError(null);
+                setDeleteOpen(true);
+              }}
+              className="mt-3 flex-row items-center gap-1.5 self-start rounded-[6px] border border-heart px-3 py-2 active:opacity-70"
+            >
+              <Trash2 color={HEART} size={14} />
+              <Text className="text-xs font-medium text-heart">
+                Delete account
+              </Text>
+            </Pressable>
+          </View>
         </>
       )}
+
+      <DeleteAccountSheet
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={handleDeleteAccount}
+        busy={deleting}
+        error={deleteError}
+      />
     </View>
   );
 }

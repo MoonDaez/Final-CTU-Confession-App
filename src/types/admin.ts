@@ -1,4 +1,5 @@
 export type ReportTab = "pending" | "resolved" | "dismissed";
+export type CommentTab = "open" | "removed" | "dismissed";
 export type AccountTab = "flagged" | "deleted";
 export type LogFilter = "all" | "deleted" | "dismissed" | "restored";
 
@@ -34,6 +35,35 @@ export interface AdminReportDetail {
   deletedAt: string | null;
   deletedReason: string | null;
   dismissedAt: string | null;
+  reasons: { reason: string; count: number }[];
+}
+
+export interface AdminCommentRow {
+  id: string; // comment id
+  confessionId: string;
+  confessionNumber: number;
+  text: string;
+  createdAt: string;
+  deletedAt: string | null;
+  deletedReason: string | null;
+  authorActive: boolean;
+  alias: string;
+  totalReports: number;
+  openReports: number;
+  topReason: string | null;
+  lastReportedAt: string;
+  dismissedAt: string | null;
+  status: CommentTab;
+}
+
+export interface AdminCommentList {
+  tab: CommentTab;
+  counts: { open: number; removed: number; dismissed: number };
+  comments: AdminCommentRow[];
+}
+
+export interface AdminCommentDetail extends AdminCommentRow {
+  confessionText: string;
   reasons: { reason: string; count: number }[];
 }
 
