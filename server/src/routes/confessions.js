@@ -410,4 +410,54 @@ router.post("/:id/comments/:commentId/block", async (req, res) => {
   }
 });
 
+// DELETE /confessions/:id/comments/:commentId
+// Authors remove their own comment. Soft delete keeps moderation history, and
+// open reports on it are closed so admins don't see it.
+router.delete("/:id/comments/:commentId", async (req, res) => {
+  try {
+    if (!UUID_RE.test(req.params.commentId))
+      return res.status(404).json({ error: "Comment not found." });
+    if (!(await getConfession(req.params.id, req.user.id)))
+      return res.status(404).json({ error: "Post not found." });
+
+    const comment = await getCommentFor(req.params.id, req.params.commentId);
+    if (!comment || comment.deleted_at)
+      return res.status(404).json({ error: "Comment not found." });
+    if (comment.author_id !== req.user.id)
+      return res.status(403).json({ error: "You can only delete your own comment." });
+  } catch (err) {
+    return fail(res, err);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const del = await client.query(
+      `UPDATE comments
+       SET deleted_at = NOW(), deleted_by = $2, deleted_reason = 'author'
+       WHERE id = $1 AND deleted_at IS NULL`,
+      [req.params.commentId, req.user.id],
+    );
+    if (!del.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ error: "Comment not found." });
+    }
+    await client.query(
+      `UPDATE comment_reports SET status = 'removed', resolved_at = NOW()
+       WHERE comment_id = $1 AND status = 'open'`,
+      [req.params.commentId],
+    );
+    await client.query("COMMIT");
+    res.json({
+      ok: true,
+      comments: await listComments(req.params.id, req.user.id),
+    });
+  } catch (err) {
+    await client.query("ROLLBACK").catch(() => {});
+    fail(res, err);
+  } finally {
+    client.release();
+  }
+});
+
 export default router;

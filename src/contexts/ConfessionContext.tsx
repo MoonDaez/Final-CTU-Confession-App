@@ -66,6 +66,7 @@ interface ConfessionsContextValue {
     details: string,
   ) => Promise<void>;
   blockCommenter: (postId: string, commentId: string) => Promise<void>;
+  deleteComment: (postId: string, commentId: string) => Promise<void>;
   /** Opens a post (e.g. from a notification), loading it if it isn't cached. */
   focusPost: (id: string) => Promise<void>;
 }
@@ -329,6 +330,20 @@ export function ConfessionsProvider({
     [refresh, token],
   );
 
+  // Authors remove their own comment; the server soft-deletes it.
+  const deleteComment = useCallback(
+    async (postId: string, commentId: string) => {
+      if (!token) throw new Error("Please log in to continue.");
+      const { comments } = await api<{ comments: ServerComment[] }>(
+        `/confessions/${postId}/comments/${commentId}`,
+        { method: "DELETE", token },
+      );
+      setCommentCache((c) => ({ ...c, [postId]: comments.map(toComment) }));
+      await refresh(); // the feed's comment counts changed too
+    },
+    [refresh, token],
+  );
+
   const focusPost = useCallback(
     async (id: string) => {
       if (posts.some((p) => p.id === id)) {
@@ -372,6 +387,7 @@ export function ConfessionsProvider({
       reportPost,
       reportComment,
       blockCommenter,
+      deleteComment,
       focusPost,
     }),
     [
@@ -392,6 +408,7 @@ export function ConfessionsProvider({
       reportPost,
       reportComment,
       blockCommenter,
+      deleteComment,
       focusPost,
     ],
   );

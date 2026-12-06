@@ -86,6 +86,7 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
     reportPost,
     reportComment,
     blockCommenter,
+    deleteComment,
   } = useConfessions();
   const { current, index, total, direction, next, prev } = useConfessionDeck(
     !commentsOpen && reportTarget === null,
@@ -229,6 +230,17 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
     );
   };
 
+  // The sheet asks for confirmation; this just sends it and reports back.
+  const handleDeleteComment = (comment: ConfessionComment) => {
+    deleteComment(current.id, comment.id)
+      .then(() => toast.success("Comment deleted"))
+      .catch((e: unknown) =>
+        toast.error(
+          e instanceof Error ? e.message : "Couldn’t delete it. Try again.",
+        ),
+      );
+  };
+
   const PrevIcon = vertical ? ChevronUp : ChevronLeft;
   const NextIcon = vertical ? ChevronDown : ChevronRight;
 
@@ -321,6 +333,7 @@ export function ConfessionDeck({ swipeAxis }: ConfessionDeckProps) {
           setReportTarget({ commentId: comment.id, label: comment.author })
         }
         onBlock={handleBlock}
+        onDelete={handleDeleteComment}
       />
       <ReportSheet
         open={reportTarget !== null}

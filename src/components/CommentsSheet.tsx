@@ -2,7 +2,8 @@ import {
     BottomSheetTextInput,
     type BottomSheetScrollViewMethods,
 } from "@gorhom/bottom-sheet";
-import { MoreHorizontal, SendHorizontal } from "lucide-react-native";
+// import { MoreHorizontal, SendHorizontal } from "lucide-react-native";
+import { MoreHorizontal, SendHorizontal, Star } from "lucide-react-native";
 import { cssInterop } from "nativewind";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -22,6 +23,7 @@ cssInterop(BottomSheetTextInput, { className: "style" });
 // Icons and placeholders can't read Tailwind classes. Use your real hex values.
 const CARD = "#FFFAF1"; // card
 const MUTED = "#7A5650"; // muted
+const MAHOGANY = "#CA4333"; // mahogany
 
 interface CommentsSheetProps {
   comments: ConfessionComment[];
@@ -30,6 +32,7 @@ interface CommentsSheetProps {
   onAdd: (text: string) => void;
   onReport: (comment: ConfessionComment) => void;
   onBlock: (comment: ConfessionComment) => void;
+  onDelete: (comment: ConfessionComment) => void;
 }
 
 const ease = Easing.bezier(0.23, 1, 0.32, 1);
@@ -42,11 +45,13 @@ export function CommentsSheet({
   onAdd,
   onReport,
   onBlock,
+  onDelete,
 }: CommentsSheetProps) {
   const scrollRef = useRef<BottomSheetScrollViewMethods>(null);
   const [draft, setDraft] = useState("");
   const [focused, setFocused] = useState(false);
   const [actionsFor, setActionsFor] = useState<string | null>(null);
+  const [confirmDeleteFor, setConfirmDeleteFor] = useState<string | null>(null);
   const prevCount = useRef(comments.length);
 
   // Send button press scale (replaces whileTap).
@@ -67,6 +72,7 @@ export function CommentsSheet({
   const close = () => {
     setDraft("");
     setActionsFor(null);
+    setConfirmDeleteFor(null);
     onClose();
   };
 
@@ -159,32 +165,86 @@ export function CommentsSheet({
                     {c.author}
                   </Text>
                   {c.op && (
-                    <View className="rounded-[4px] bg-wheat px-1.5 py-0.5">
-                      <Text className="font-display text-[10px] font-extrabold tracking-wide text-mahogany">
-                        OP
-                      </Text>
+                    <View
+                      accessibilityLabel="Original poster"
+                      className="rounded-[4px] bg-wheat px-1 py-0.5"
+                    >
+                      <Star size={11} color={MAHOGANY} fill={MAHOGANY} />
                     </View>
                   )}
                 </View>
                 <View className="flex-row items-center gap-3">
                   <Text className="font-display text-xs text-muted">{c.time}</Text>
-                  {!c.mine && (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Options for ${c.author}`}
-                      accessibilityState={{ expanded: showActions }}
-                      hitSlop={8}
-                      onPress={() =>
-                        setActionsFor(showActions ? null : c.id)
-                      }
-                    >
-                      <MoreHorizontal color={MUTED} size={16} />
-                    </Pressable>
-                  )}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      c.mine ? "Options for your comment" : `Options for ${c.author}`
+                    }
+                    accessibilityState={{ expanded: showActions }}
+                    hitSlop={8}
+                    onPress={() => {
+                      setConfirmDeleteFor(null);
+                      setActionsFor(showActions ? null : c.id);
+                    }}
+                  >
+                    <MoreHorizontal color={MUTED} size={16} />
+                  </Pressable>
                 </View>
               </View>
 
-              {showActions && (
+              {showActions && c.mine && (
+                <View className="mb-2 flex-row gap-2">
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete comment"
+                    onPress={() => {
+                      setActionsFor(null);
+                      setConfirmDeleteFor(c.id);
+                    }}
+                    className="rounded-[6px] border border-burgundy px-3 py-1.5 active:bg-ink/5"
+                  >
+                    <Text className="font-display text-xs font-medium text-burgundy">
+                      Delete comment
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
+
+              {confirmDeleteFor === c.id && (
+                <View className="mb-2 rounded-[6px] border border-dashed border-burgundy px-3 py-2.5">
+                  <Text className="font-display text-xs leading-relaxed text-ink">
+                    Delete this comment? It’s removed from this thread for
+                    everyone and can’t be undone.
+                  </Text>
+                  <View className="mt-2 flex-row justify-end gap-2">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Keep comment"
+                      onPress={() => setConfirmDeleteFor(null)}
+                      className="rounded-[6px] px-3 py-1.5 active:bg-ink/5"
+                    >
+                      <Text className="font-display text-xs font-medium text-ink">
+                        Cancel
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Confirm delete comment"
+                      onPress={() => {
+                        setConfirmDeleteFor(null);
+                        onDelete(c);
+                      }}
+                      className="rounded-[6px] bg-burgundy px-3 py-1.5 active:opacity-90"
+                    >
+                      <Text className="font-display text-xs font-semibold text-card">
+                        Delete
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              )}
+
+              {showActions && !c.mine && (
                 <View className="mb-2 flex-row gap-2">
                   <Pressable
                     accessibilityRole="button"
